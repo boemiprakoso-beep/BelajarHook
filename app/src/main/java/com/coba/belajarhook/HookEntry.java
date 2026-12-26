@@ -50,7 +50,6 @@ public class HookEntry implements IXposedHookLoadPackage {
             }
             return true;
         } catch (Throwable t) {
-            // fallback: baca file XML langsung
             try {
                 File f = new File("/data/data/" + MODULE_PACKAGE
                         + "/shared_prefs/" + MainActivity.PREFS_NAME + ".xml");
@@ -118,7 +117,6 @@ public class HookEntry implements IXposedHookLoadPackage {
                         hookedClasses.add(key);
                     }
 
-                    // execute() - sinkron
                     try {
                         XposedHelpers.findAndHookMethod(callClass, "execute", new XC_MethodHook() {
                             @Override
@@ -132,7 +130,6 @@ public class HookEntry implements IXposedHookLoadPackage {
                         });
                     } catch (Throwable ignored) {}
 
-                    // enqueue(Callback) - asinkron
                     try {
                         Class<?> callbackClass = XposedHelpers.findClass("okhttp3.Callback", lpparam.classLoader);
                         XposedHelpers.findAndHookMethod(callClass, "enqueue", callbackClass, new XC_MethodHook() {
@@ -181,6 +178,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(MethodHookParam param) {
                     Application app = (Application) param.thisObject;
                     if (app != null && TARGET_PACKAGE.equals(app.getPackageName())) {
+                        XposedBridge.log("BelajarHook: Application.onCreate -> mulai auto-accept monitor");
                         startAutoAcceptMonitor();
                     }
                 }
@@ -192,23 +190,71 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     private void startAutoAcceptMonitor() {
         final Handler handler = new Handler(Looper.getMainLooper());
+        final long[] lastLogTime = {0};
+
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
                 try {
                     Activity current = getCurrentActivity();
-                    if (current != null && TARGET_PACKAGE.equals(current.getPackageName())) {
-                        View root = current.getWindow().getDecorView();
-                        View acceptBtn = findViewByText(root, "Terima");
-                        if (acceptBtn != null && acceptBtn.isEnabled() && acceptBtn.isShown()) {
-                            XposedBridge.log("BelajarHook: auto-klik Terima");
-                            acceptBtn.performClick();
+
+                    if (current == null) {
+                        // log hanya tiap 5 detik agar tidak banjir
+                        long now = System.currentTimeMillis();
+                        if (now - lastLogTime[0] > 5000) {
+                            XposedBridge.log("BelajarHook: currentActivity = null");
+                            lastLogTime[0] = now;
+                        }
+                    } else {
+                        String pkg = current.getPackageName();
+                        String actName = current.getClass().getName();
+
+                        if (TARGET_PACKAGE.equals(pkg)) {
+                            View root = current.getWindow().getDecorView();
+                            View acceptBtn = findViewByText(root, "Terima");
+
+                            if (acceptBtn == null) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastLogTime[0] > 3000) {
+                                    XposedBridge.log("BelajarHook: tombol 'Terima' TIDAK ditemukan di " + actName);
+                                    dumpTextViews(root);
+                                    lastLogTime[0] = now;
+                                }
+                            } else {
+                                boolean enabled = acceptBtn.isEnabled();
+                                boolean shown = acceptBtn.isShown();
+                                XposedBridge.log("BelajarHook: tombol Terima ditemukan! enabled=" + enabled + " shown=" + shown);
+                                if (enabled && shown) {
+                                    XposedBridge.log("BelajarHook: >>> AUTO-KLIK TERIMA <<<");
+                                    acceptBtn.performClick();
+                                } else {
+                                    XposedBridge.log("BelajarHook: tombol belum bisa diklik (enabled=" + enabled + ", shown=" + shown + ")");
+                                }
+                            }
                         }
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    XposedBridge.log("BelajarHook monitor err: " + t);
+                }
                 handler.postDelayed(this, 500);
             }
         }, 2000);
+    }
+
+    private void dumpTextViews(View root) {
+        if (root == null) return;
+        if (root instanceof TextView) {
+            CharSequence txt = ((TextView) root).getText();
+            if (txt != null && txt.length() > 0 && txt.length() < 60) {
+                XposedBridge.log("BelajarHook TV: [" + txt + "] class=" + root.getClass().getSimpleName());
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                dumpTextViews(g.getChildAt(i));
+            }
+        }
     }
 
     private Activity getCurrentActivity() {
