@@ -3,15 +3,28 @@
 
     <application
         android:label="BelajarHook"
-        android:allowBackup="true">
+        android:allowBackup="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
+        <!-- Activity UI untuk tombol ON/OFF -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="BelajarHook">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Metadata LSPosed -->
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
 
         <meta-data
             android:name="xposeddescription"
-            android:value="Modul belajar pertama saya" />
+            android:value="Modul Gojek Partner: Cancel Too Far & Auto Accept" />
 
         <meta-data
             android:name="xposedminversion"
@@ -19,7 +32,7 @@
 
         <meta-data
             android:name="xposedscope"
-            android:value="com.target.app" />
+            android:value="com.gojek.partner" />
 
     </application>
 </manifest>
