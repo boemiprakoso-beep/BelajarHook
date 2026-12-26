@@ -23,7 +23,7 @@ public class MainActivity extends Activity {
     public static final String PREFS_NAME = "belajarhook_prefs";
     public static final String KEY_ENABLED = "mod_enabled";
     public static final String KEY_EXPIRED_AT = "expired_at";
-    public static final String SECRET = "GANTI_DENGAN_SECRET_ANDA_SENDIRI";
+    public static final String SECRET = "KPL_JAYA_123";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
