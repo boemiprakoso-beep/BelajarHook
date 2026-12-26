@@ -5,10 +5,12 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
-import java.nio.charset.Charset;
-import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
 public class HookEntry implements IXposedHookLoadPackage {
+
+    private static final Set<String> hookedCallClasses = new HashSet<>();
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -16,10 +18,9 @@ public class HookEntry implements IXposedHookLoadPackage {
 
         XposedBridge.log("BelajarHook aktif di: " + lpparam.packageName);
 
-        // 1. Hook URL OkHttp — hanya catat yang mengandung "cancel/reasons"
+        // 1. Hook URL OkHttp
         try {
             Class<?> reqBuilder = XposedHelpers.findClass("okhttp3.Request$Builder", lpparam.classLoader);
-
             XposedHelpers.findAndHookMethod(reqBuilder, "url", String.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -44,101 +45,92 @@ public class HookEntry implements IXposedHookLoadPackage {
             XposedBridge.log("BelajarHook: gagal hook URL -> " + t);
         }
 
-        // 2. Hook ResponseBody.string()
+        // 2. Hook OkHttpClient.newCall -> Call (execute & enqueue)
         try {
-            Class<?> responseBody = XposedHelpers.findClass("okhttp3.ResponseBody", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(responseBody, "string", new XC_MethodHook() {
+            Class<?> okHttpClient = XposedHelpers.findClass("okhttp3.OkHttpClient", lpparam.classLoader);
+            Class<?> requestClass = XposedHelpers.findClass("okhttp3.Request", lpparam.classLoader);
+
+            XposedHelpers.findAndHookMethod(okHttpClient, "newCall", requestClass, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        String body = (String) param.getResult();
-                        if (body != null && body.contains("reasons")) {
-                            XposedBridge.log("BelajarHook RESPONSE(String): " + body);
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log("BelajarHook: gagal hook ResponseBody -> " + t);
-        }
+                        Object call = param.getResult();
+                        if (call == null) return;
 
-        // 3. Hook Okio Buffer.readString(Charset) — menangkap body yang dibaca lewat Okio
-        try {
-            Class<?> bufferClass = XposedHelpers.findClass("okio.Buffer", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(bufferClass, "readString", Charset.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        String s = (String) param.getResult();
-                        if (s != null && s.contains("reasons") && s.length() < 50000) {
-                            XposedBridge.log("BelajarHook OKIO: " + s);
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log("BelajarHook: gagal hook Okio -> " + t);
-        }
+                        Class<?> callClass = call.getClass();
+                        String callClassName = callClass.getName();
 
-        // 4. Hook Gson.fromJson(String, Class)
-        try {
-            Class<?> gsonClass = XposedHelpers.findClass("com.google.gson.Gson", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(gsonClass, "fromJson", String.class, Class.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        Class<?> targetClass = (Class<?>) param.args[1];
-                        if (targetClass != null && targetClass.getName().contains("CancellationReason")) {
-                            XposedBridge.log("BelajarHook GSON class=" + targetClass.getName());
-                            XposedBridge.log("BelajarHook GSON JSON: " + param.args[0]);
+                        synchronized (hookedCallClasses) {
+                            if (hookedCallClasses.contains(callClassName)) return;
+                            hookedCallClasses.add(callClassName);
                         }
-                    } catch (Throwable ignored) {}
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log("BelajarHook: gagal hook Gson -> " + t);
-        }
 
-        // 5. Hook getReasonEntities() di model v2
-        String[] targetClasses = {
-            "com.gojek.driver.ulysses.cancellation.reasons.v2.entity.CancellationReasonData",
-            "features.booking.unified.cancelbooking.data.CancellationReasonData"
-        };
+                        // Hook execute() -> sinkron
+                        try {
+                            XposedHelpers.findAndHookMethod(callClass, "execute", new XC_MethodHook() {
+                                @Override
+                                protected void afterHookedMethod(MethodHookParam p) {
+                                    handleResponse(p.getResult());
+                                }
+                            });
+                        } catch (Throwable ignored) {}
 
-        for (String className : targetClasses) {
-            try {
-                Class<?> clazz = XposedHelpers.findClass(className, lpparam.classLoader);
-                XposedHelpers.findAndHookMethod(clazz, "getReasonEntities", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        Object result = param.getResult();
-                        if (result instanceof List) {
-                            List<?> list = (List<?>) result;
-                            XposedBridge.log("BelajarHook [" + className + "] ukuran=" + list.size());
-                            for (Object item : list) {
-                                XposedBridge.log("BelajarHook item: " + item);
-                            }
-                        }
+                        // Hook enqueue(Callback) -> asinkron
+                        try {
+                            Class<?> callbackClass = XposedHelpers.findClass("okhttp3.Callback", lpparam.classLoader);
+                            XposedHelpers.findAndHookMethod(callClass, "enqueue", callbackClass, new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam p) {
+                                    try {
+                                        Object originalCallback = p.args[0];
+                                        if (originalCallback == null) return;
+
+                                        // Bungkus callback asli agar kita bisa intip response saat onResponse
+                                        Class<?> cbClass = originalCallback.getClass();
+                                        Object wrapped = java.lang.reflect.Proxy.newProxyInstance(
+                                                cbClass.getClassLoader(),
+                                                new Class<?>[]{callbackClass},
+                                                (proxy, method, args) -> {
+                                                    if ("onResponse".equals(method.getName()) && args != null && args.length >= 2) {
+                                                        handleResponse(args[1]);
+                                                    }
+                                                    try {
+                                                        return method.invoke(originalCallback, args);
+                                                    } catch (java.lang.reflect.InvocationTargetException e) {
+                                                        throw e.getCause();
+                                                    }
+                                                }
+                                        );
+                                        p.args[0] = wrapped;
+                                    } catch (Throwable e) {
+                                        XposedBridge.log("BelajarHook wrap callback err: " + e);
+                                    }
+                                }
+                            });
+                        } catch (Throwable ignored) {}
+
+                    } catch (Throwable t) {
+                        XposedBridge.log("BelajarHook newCall hook err: " + t);
                     }
-                });
-            } catch (Throwable ignored) {}
-        }
-
-        // 6. Hook Gson TypeAdapter.read(JsonReader) — untuk memastikan kalau Gson pakai TypeAdapter
-        try {
-            Class<?> typeAdapter = XposedHelpers.findClass("com.google.gson.TypeAdapter", lpparam.classLoader);
-            Class<?> jsonReader = XposedHelpers.findClass("com.google.gson.stream.JsonReader", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(typeAdapter, "read", jsonReader, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Object result = param.getResult();
-                        if (result != null && result.getClass().getName().contains("CancellationReason")) {
-                            XposedBridge.log("BelajarHook TypeAdapter result: " + result);
-                        }
-                    } catch (Throwable ignored) {}
                 }
             });
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            XposedBridge.log("BelajarHook: gagal hook OkHttpClient -> " + t);
+        }
+    }
+
+    private void handleResponse(Object response) {
+        if (response == null) return;
+        try {
+            Object request = XposedHelpers.callMethod(response, "request");
+            String url = String.valueOf(request);
+            if (url.contains("cancel/reasons")) {
+                Object peek = XposedHelpers.callMethod(response, "peekBody", 1024L * 1024L);
+                String body = (String) XposedHelpers.callMethod(peek, "string");
+                XposedBridge.log("BelajarHook BODY: " + body);
+            }
+        } catch (Throwable e) {
+            XposedBridge.log("BelajarHook peek error: " + e);
+        }
     }
 }
