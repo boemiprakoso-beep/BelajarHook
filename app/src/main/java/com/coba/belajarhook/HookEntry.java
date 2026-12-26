@@ -36,23 +36,53 @@ public class HookEntry implements IXposedHookLoadPackage {
             XSharedPreferences prefs = new XSharedPreferences(MODULE_PACKAGE, MainActivity.PREFS_NAME);
             prefs.makeWorldReadable();
             prefs.reload();
-            return prefs.getBoolean(MainActivity.KEY_ENABLED, true);
+
+            boolean enabled = prefs.getBoolean(MainActivity.KEY_ENABLED, true);
+            long expiredAt = prefs.getLong(MainActivity.KEY_EXPIRED_AT, 0);
+
+            if (expiredAt > 0 && System.currentTimeMillis() > expiredAt) {
+                XposedBridge.log("BelajarHook: EXPIRED (tanggal habis)");
+                return false;
+            }
+            if (!enabled) {
+                XposedBridge.log("BelajarHook: NONAKTIF (dimatikan lewat UI)");
+                return false;
+            }
+            return true;
         } catch (Throwable t) {
-            // Fallback: baca file XML langsung jika XSharedPreferences gagal
+            // fallback: baca file XML langsung
             try {
-                File f = new File("/data/data/" + MODULE_PACKAGE + "/shared_prefs/" + MainActivity.PREFS_NAME + ".xml");
+                File f = new File("/data/data/" + MODULE_PACKAGE
+                        + "/shared_prefs/" + MainActivity.PREFS_NAME + ".xml");
                 if (!f.exists()) return true;
+
                 java.io.FileInputStream fis = new java.io.FileInputStream(f);
                 byte[] buf = new byte[(int) f.length()];
                 fis.read(buf);
                 fis.close();
                 String xml = new String(buf, "UTF-8");
+
                 int idx = xml.indexOf("name=\"" + MainActivity.KEY_ENABLED + "\"");
-                if (idx < 0) return true;
-                int valIdx = xml.indexOf("value=\"", idx);
-                if (valIdx < 0) return true;
-                String val = xml.substring(valIdx + 7, valIdx + 12);
-                return val.startsWith("true");
+                if (idx >= 0) {
+                    int v = xml.indexOf("value=\"", idx);
+                    if (v >= 0 && xml.substring(v + 7, v + 12).startsWith("false")) {
+                        return false;
+                    }
+                }
+                int eidx = xml.indexOf("name=\"" + MainActivity.KEY_EXPIRED_AT + "\"");
+                if (eidx >= 0) {
+                    int v = xml.indexOf("value=\"", eidx);
+                    if (v >= 0) {
+                        int end = xml.indexOf("\"", v + 7);
+                        if (end > v + 7) {
+                            long expiredAt = Long.parseLong(xml.substring(v + 7, end));
+                            if (expiredAt > 0 && System.currentTimeMillis() > expiredAt) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
             } catch (Throwable ignored) {
                 return true;
             }
@@ -61,18 +91,16 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        // FILTER 1: Hanya jalan di Gojek Partner
         if (!TARGET_PACKAGE.equals(lpparam.packageName)) return;
 
-        // Cek status ON/OFF dari UI
         if (!isModEnabled()) {
-            XposedBridge.log("BelajarHook: NONAKTIF (dinonaktifkan lewat UI)");
+            XposedBridge.log("BelajarHook: tidak aktif, skip hook.");
             return;
         }
 
         XposedBridge.log("BelajarHook aktif di: " + lpparam.packageName);
 
-        // 1. Hook Response /v1/cancel/reasons
+        // 1. Hook OkHttp response /v1/cancel/reasons
         try {
             Class<?> okHttpClient = XposedHelpers.findClass("okhttp3.OkHttpClient", lpparam.classLoader);
             Class<?> requestClass = XposedHelpers.findClass("okhttp3.Request", lpparam.classLoader);
@@ -90,7 +118,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                         hookedClasses.add(key);
                     }
 
-                    // Hook execute() - sinkron
+                    // execute() - sinkron
                     try {
                         XposedHelpers.findAndHookMethod(callClass, "execute", new XC_MethodHook() {
                             @Override
@@ -104,7 +132,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                         });
                     } catch (Throwable ignored) {}
 
-                    // Hook enqueue(Callback) - asinkron
+                    // enqueue(Callback) - asinkron
                     try {
                         Class<?> callbackClass = XposedHelpers.findClass("okhttp3.Callback", lpparam.classLoader);
                         XposedHelpers.findAndHookMethod(callClass, "enqueue", callbackClass, new XC_MethodHook() {
@@ -118,7 +146,8 @@ public class HookEntry implements IXposedHookLoadPackage {
                                         callbackClass.getClassLoader(),
                                         new Class<?>[]{callbackClass},
                                         (proxy, method, args) -> {
-                                            if ("onResponse".equals(method.getName()) && args != null && args.length >= 2) {
+                                            if ("onResponse".equals(method.getName())
+                                                    && args != null && args.length >= 2) {
                                                 Object response = args[1];
                                                 if (response != null) {
                                                     Object modified = modifyResponse(response, lpparam.classLoader);
@@ -145,7 +174,7 @@ public class HookEntry implements IXposedHookLoadPackage {
             XposedBridge.log("BelajarHook: gagal hook OkHttp -> " + t);
         }
 
-        // 2. Hook Application.onCreate untuk mulai auto-click
+        // 2. Hook Application.onCreate untuk auto-accept
         try {
             XposedHelpers.findAndHookMethod(Application.class, "onCreate", new XC_MethodHook() {
                 @Override
@@ -161,9 +190,6 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Loop pemantau layar Gojek Partner untuk auto-klik tombol "Terima".
-     */
     private void startAutoAcceptMonitor() {
         final Handler handler = new Handler(Looper.getMainLooper());
         handler.postDelayed(new Runnable() {
@@ -175,21 +201,16 @@ public class HookEntry implements IXposedHookLoadPackage {
                         View root = current.getWindow().getDecorView();
                         View acceptBtn = findViewByText(root, "Terima");
                         if (acceptBtn != null && acceptBtn.isEnabled() && acceptBtn.isShown()) {
-                            XposedBridge.log("BelajarHook: Menemukan tombol Terima, klik otomatis!");
+                            XposedBridge.log("BelajarHook: auto-klik Terima");
                             acceptBtn.performClick();
                         }
                     }
-                } catch (Throwable t) {
-                    // abaikan
-                }
+                } catch (Throwable ignored) {}
                 handler.postDelayed(this, 500);
             }
         }, 2000);
     }
 
-    /**
-     * Ambil Activity aktif HANYA dari package Gojek Partner.
-     */
     private Activity getCurrentActivity() {
         try {
             Class<?> activityThread = Class.forName("android.app.ActivityThread");
@@ -215,9 +236,6 @@ public class HookEntry implements IXposedHookLoadPackage {
         return null;
     }
 
-    /**
-     * Cari View di tree yang teksnya diawali "Terima".
-     */
     private View findViewByText(View root, String prefix) {
         if (root == null) return null;
         if (root instanceof TextView) {
@@ -237,9 +255,6 @@ public class HookEntry implements IXposedHookLoadPackage {
         return null;
     }
 
-    /**
-     * Modifikasi response /v1/cancel/reasons agar menambahkan item CUSTOMER_TOO_FAR_AWAY.
-     */
     private Object modifyResponse(Object response, ClassLoader cl) {
         try {
             Object request = XposedHelpers.callMethod(response, "request");
@@ -278,7 +293,7 @@ public class HookEntry implements IXposedHookLoadPackage {
             builder = XposedHelpers.callMethod(builder, "body", newBody);
             Object newResponse = XposedHelpers.callMethod(builder, "build");
 
-            XposedBridge.log("BelajarHook: berhasil menyuntikkan CUSTOMER_TOO_FAR_AWAY");
+            XposedBridge.log("BelajarHook: injeksi CUSTOMER_TOO_FAR_AWAY sukses");
             return newResponse;
         } catch (Throwable t) {
             XposedBridge.log("BelajarHook modifyResponse err: " + t);
