@@ -2,7 +2,6 @@ package com.coba.belajarhook;
 
 import android.app.Activity;
 import android.app.Application;
-import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -14,7 +13,6 @@ import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -30,8 +28,8 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static final String MODULE_PACKAGE = "com.coba.belajarhook";
     private static final Set<String> hookedClasses = new HashSet<>();
     private static final Set<View> allRootViews = new HashSet<>();
-    private static final long LOG_INTERVAL = 3000; // 3 detik
     private static long lastLogTime = 0;
+    private static final long LOG_INTERVAL = 3000;
 
     private static final String INJECT_ITEM =
         "{\"id\":52,\"code\":\"CUSTOMER_TOO_FAR_AWAY\",\"text\":\"Lokasi penjemputan terlalu jauh\",\"is_disabled\":false}";
@@ -68,13 +66,12 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        // Terima semua proses turunan com.gojek.partner
         if (!lpparam.packageName.startsWith(TARGET_PACKAGE)) return;
-
         if (!isModEnabled()) return;
-        XposedBridge.log("BelajarHook aktif di proses: " + lpparam.packageName + " (" + lpparam.processName + ")");
 
-        // 1. Hook OkHttp cancel reasons (sama seperti sebelumnya)
+        XposedBridge.log("BelajarHook aktif di proses: " + lpparam.processName);
+
+        // 1. Hook OkHttp /v1/cancel/reasons
         try {
             Class<?> okHttpClient = XposedHelpers.findClass("okhttp3.OkHttpClient", lpparam.classLoader);
             Class<?> requestClass = XposedHelpers.findClass("okhttp3.Request", lpparam.classLoader);
@@ -90,6 +87,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                         if (hookedClasses.contains(key)) return;
                         hookedClasses.add(key);
                     }
+
                     try {
                         XposedHelpers.findAndHookMethod(callClass, "execute", new XC_MethodHook() {
                             @Override
@@ -102,6 +100,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                             }
                         });
                     } catch (Throwable ignored) {}
+
                     try {
                         Class<?> callbackClass = XposedHelpers.findClass("okhttp3.Callback", lpparam.classLoader);
                         XposedHelpers.findAndHookMethod(callClass, "enqueue", callbackClass, new XC_MethodHook() {
@@ -137,10 +136,11 @@ public class HookEntry implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. Hook WindowManagerGlobal untuk semua root view
+        // 2. Hook WindowManagerGlobal.addView untuk menangkap semua root View (overlay/dialog)
         try {
             Class<?> wmGlobal = XposedHelpers.findClass("android.view.WindowManagerGlobal", lpparam.classLoader);
-            XposedHelpers.findAndHookMethod(wmGlobal, "addView", View.class,
+            XposedHelpers.findAndHookMethod(wmGlobal, "addView",
+                    View.class,
                     ViewGroup.LayoutParams.class,
                     android.view.Display.class,
                     WindowManager.LayoutParams.class,
@@ -162,7 +162,7 @@ public class HookEntry implements IXposedHookLoadPackage {
             XposedBridge.log("BelajarHook: gagal hook WindowManager -> " + t);
         }
 
-        // 3. Hook Application.onCreate untuk mulai monitor
+        // 3. Hook Application.onCreate -> mulai monitor
         try {
             XposedHelpers.findAndHookMethod(Application.class, "onCreate", new XC_MethodHook() {
                 @Override
@@ -203,13 +203,12 @@ public class HookEntry implements IXposedHookLoadPackage {
                     } else {
                         long now = System.currentTimeMillis();
                         if (now - lastLogTime > LOG_INTERVAL) {
-                            XposedBridge.log("BelajarHook: belum ada tombol Terima (root count=" + allRootViews.size() + ")");
-                            // dump ringkas semua TextView di root yang terlihat
+                            XposedBridge.log("BelajarHook: belum ada tombol Terima (roots=" + allRootViews.size() + ")");
                             synchronized (allRootViews) {
                                 for (View root : allRootViews) {
                                     if (root != null && root.isShown()) {
                                         dumpTextViews(root);
-                                        break; // hanya dump root pertama yang terlihat
+                                        break;
                                     }
                                 }
                             }
